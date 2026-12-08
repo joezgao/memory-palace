@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Memory palace</title>
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<style>
+:root{--bg:#000;--fg:#EDEDED;--dim:#8A8A8A;--faint:#5c5c5c;--sans:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;--ease-out:cubic-bezier(0.23,1,0.32,1);color-scheme:dark}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);overflow:clip}
+body{font-family:var(--sans);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;touch-action:none}
+canvas{display:block}
+.layer{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:24px;text-align:center;transition:opacity .6s var(--ease-out)}
+.layer[hidden]{display:none}
+.line{font-size:clamp(20px,3.2vw,30px);font-weight:400;letter-spacing:-.01em;max-width:22ch;line-height:1.3}
+.sub{font-size:14px;color:var(--dim);max-width:34ch;line-height:1.5}
+button{font:inherit;font-size:15px;color:var(--fg);background:none;border:1px solid #333;border-radius:999px;padding:12px 26px;min-height:44px;cursor:pointer;transition:border-color .2s,transform .16s var(--ease-out)}
+button:hover{border-color:#777}
+button:focus-visible{outline:1px solid var(--fg);outline-offset:3px}
+.line,.sub{text-wrap:balance}
+#err{font-size:14px;color:var(--dim)}
+button:active{transform:scale(.97)}
+#hint{position:fixed;left:0;right:0;bottom:calc(28px + env(safe-area-inset-bottom));text-align:center;font-size:13px;color:#b0b0b0;text-shadow:0 0 12px #000,0 0 4px #000;pointer-events:none;transition:opacity .6s}
+#choices{position:fixed;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;justify-content:center;gap:10px;padding:0 16px}
+#choices[hidden]{display:none}
+#choices .q{flex-basis:100%;text-align:center;font-size:20px;color:#EDEDED;margin-bottom:6px;text-shadow:0 0 12px #000,0 0 4px #000}
+#choices button{min-width:120px;background:rgba(0,0,0,.55);backdrop-filter:blur(6px)}
+#flash{background:var(--bg)}
+#end,#turn{background:rgba(0,0,0,.88);transition:opacity .6s}
+#end.over{justify-content:flex-end;gap:18px;background:linear-gradient(transparent 58%,rgba(0,0,0,.9));padding-bottom:calc(40px + env(safe-area-inset-bottom))}
+.word{font-size:clamp(40px,9vw,88px);font-weight:400;letter-spacing:-.02em}
+#count{position:fixed;top:calc(20px + env(safe-area-inset-top));right:22px;font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+#grain{position:fixed;inset:-50%;pointer-events:none;opacity:.03;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1.4 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");animation:grain .5s steps(4) infinite}
+@keyframes grain{0%{transform:translate(0,0)}25%{transform:translate(-7%,4%)}50%{transform:translate(5%,-6%)}75%{transform:translate(-3%,-2%)}}
+@media (prefers-reduced-motion:reduce){#grain{animation:none}}
+</style>
+</head>
+<body>
+<div id="intro" class="layer">
+  <div class="line">Ten things. Don't try to remember them.</div>
+  <button id="go">Walk</button>
+  <div class="sub">Hold to walk forward. Let go to stop.</div>
+</div>
+<div id="turn" class="layer" hidden>
+  <div class="line">Now walk it again.</div>
+  <button id="back">Walk</button>
+</div>
+<div id="end" class="layer" hidden>
+  <div class="line" id="score"></div>
+  <div class="sub">You didn't memorise anything. You just walked.</div>
+  <button id="again">Walk a new palace</button>
+</div>
+<div id="flash" class="layer" hidden aria-live="polite"><div class="word" id="flashword"></div></div>
+<div id="choices" hidden></div>
+<div id="hint"></div>
+<div id="count"></div>
+<div id="sr" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js'
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
+
+// Corridor of ten places: walk once, walk it again and pick what stood at each.
+const POOL = ['anchor','violin','salt','lantern','feather','key','orange','ladder','bell','mirror','candle','rope','shell','kettle','compass','glove','honey','drum','needle','umbrella','pearl','hammer','tulip','clock','spoon','kite','marble','pillow','cactus','trumpet','envelope','teacup','acorn','scissors','button','map','helmet','cherry','chain','broom','crown','ink','soap','wheel','nest','balloon','stamp','pepper','scarf','dice','ribbon','fork','canoe','lemon','harp','brick','sponge','coin','moth','sail']
+const N = 10, GAP = 5.5, START = 4, EYE = 1.55, STOP = 2.8
+// Plinths are low (top at PT) so the form, scaled to WALK units across, is the thing you see at each stop.
+const PT = .8, WALK = .7
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+let renderer
+try { renderer = new THREE.WebGLRenderer({antialias:true}) } catch (e) {
+  document.getElementById('intro').innerHTML = '<div id="err">This piece needs WebGL, which this browser has turned off.</div>'; throw e }
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap
+renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 1.15
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+renderer.setSize(innerWidth, innerHeight)
+renderer.domElement.setAttribute('role', 'img'); renderer.domElement.setAttribute('aria-label', 'A dark corridor of ten lit plinths, each holding a moving form')
+document.body.prepend(renderer.domElement)
+{ const g = document.createElement('div'); g.id = 'grain'; g.setAttribute('aria-hidden', 'true'); renderer.domElement.after(g) }
+const scene = new THREE.Scene()
+scene.background = new THREE.Color(0x000000)
+scene.fog = new THREE.FogExp2(0x000000, .07)
+const pmrem = new THREE.PMREMGenerator(renderer)
+scene.environment = pmrem.fromScene(new RoomEnvironment(), .04).texture; scene.environmentIntensity = .12
+const camera = new THREE.PerspectiveCamera(62, innerWidth/innerHeight, 0.1, 80)
+const fit = () => { camera.aspect = innerWidth/innerHeight; camera.fov = Math.min(75, Math.max(56, 2*Math.atan(Math.tan(27.5*Math.PI/180)/camera.aspect)*180/Math.PI)); camera.updateProjectionMatrix() }
+fit()
+
+const len = START + N*GAP + 8
+const mat = new THREE.MeshStandardMaterial({color:0x1a1a1a, roughness:.9})
+const floorMat = new THREE.MeshStandardMaterial({color:0x080808, roughness:.28})
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(6, len), floorMat)
+floor.rotation.x = -Math.PI/2; floor.position.z = -len/2 + START + 2; floor.receiveShadow = true; scene.add(floor)
+// The +x wall and its pillars hide during the ending, when the camera looks across the corridor from that side.
+const nearWall = []
+for (const s of [-1,1]) {
+  const w = new THREE.Mesh(new THREE.PlaneGeometry(len, 4), mat); if (s > 0) nearWall.push(w)
+  w.rotation.y = -s*Math.PI/2; w.position.set(s*3, 2, floor.position.z); w.receiveShadow = true; scene.add(w)
+}
+const pil = new THREE.BoxGeometry(.25, 4, .25)
+for (let i = -1; i <= N; i++) for (const s of [-1,1]) { const o = new THREE.Mesh(pil, mat); o.position.set(s*2.85, 2, -i*GAP - GAP/2); scene.add(o); if (s > 0) nearWall.push(o) }
+const ceil = new THREE.Mesh(new THREE.PlaneGeometry(6, len), mat)
+ceil.rotation.x = Math.PI/2; ceil.position.set(0, 4, floor.position.z); scene.add(ceil)
+const endWall = new THREE.Mesh(new THREE.PlaneGeometry(6, 4), mat)
+endWall.position.set(0, 2, floor.position.z - len/2); scene.add(endWall)
+// Light: the corridor stays nearly dark; each place is an island under its own spotlight
+// that wakes as you approach, so the walk reads as a rhythm of light, dark, light.
+const hemi = new THREE.HemisphereLight(0x1a1a1a, 0x000000, .08); scene.add(hemi)
+// Lighting: "dark deco". Paint on black and add only light: walls, floor, ceiling and pilasters are unlit black and
+// the architecture is drawn by one warm hairline per edge, dimmed with distance by the fog, so the only lit surfaces
+// left are the ten places. (The grey-walled pooled lighting lost a cold side-by-side critique on 11/23 and was removed.)
+const HAIR = 0xF5B46A, HAIR_O = .55, hairMats = []
+const hair = (pts, o = HAIR_O) => {
+  const m = new LineMaterial({color:HAIR, linewidth:1.6, transparent:true, opacity:o, depthWrite:false, toneMapped:false, fog:true})
+  m.userData.base = o; m.resolution.set(innerWidth, innerHeight); hairMats.push(m)
+  const g = new LineSegmentsGeometry(); g.setPositions(pts); const l = new LineSegments2(g, m); l.renderOrder = 4; return l
+}
+const hairLines = [], ceilHair = [], z0 = floor.position.z + len/2, z1 = floor.position.z - len/2
+for (const s of [-1,1]) {
+  const pts = []
+  for (let i = -1; i <= N; i++) { const c = -i*GAP - GAP/2; for (const dz of [-.126, .126]) pts.push(s*2.722, 0, c + dz, s*2.722, 4, c + dz) }
+  const l = hair(pts); scene.add(l); hairLines.push(l); if (s > 0) nearWall.push(l)
+  // The floor line is its own object: the ending keeps it faintly, so the frieze still stands in a corridor.
+  const f = hair([s*2.995, .004, z0, s*2.995, .004, z1]); f.userData.floor = true; scene.add(f); hairLines.push(f)
+  const c = hair([s*2.995, 3.996, z0, s*2.995, 3.996, z1], HAIR_O*.7); scene.add(c); ceilHair.push(c)
+}
+{ // a lintel across the ceiling at every pilaster pair: the corridor reads as a run of portals
+  const pts = []; for (let i = -1; i <= N; i++) { const c = -i*GAP - GAP/2; pts.push(-2.72, 3.996, c, 2.72, 3.996, c) }
+  const l = hair(pts, HAIR_O*.7); scene.add(l); ceilHair.push(l)
+}
+
+// Ten forms, one per place: each moves in its own way so no two places look alike.
+// All ten are drawn in one bead family: monochrome, clearcoated so they catch the lamp.
+const formMat = new THREE.MeshPhysicalMaterial({color:0xf0f0f0, roughness:.3, clearcoat:.6, clearcoatRoughness:.35})
+const dimMat = new THREE.MeshPhysicalMaterial({color:0x8a8a8a, roughness:.4, clearcoat:.5})
+// At the end a missed place's form turns to this: present, but about a fifth as bright as one you remembered.
+const missMat = new THREE.MeshPhysicalMaterial({color:0x2a2a2a, roughness:.5, clearcoat:.2})
+// The forms carry their own fill light, so the deco variant can turn the room's environment off without the beads going half-dark.
+for (const m of [formMat, dimMat, missMat]) { m.envMap = scene.environment; m.envMapIntensity = .12 }
+const missForm = (p, on) => p.form.traverse(o => { if (!o.isInstancedMesh) return; o.userData.mat ??= o.material; o.material = on ? missMat : o.userData.mat })
+const beadGeo = new THREE.SphereGeometry(1, 10, 6), _bead = new THREE.Object3D()
+// One bead grammar for all ten forms: body beads of radius RB, accents of 2*RB, and centres at least BS apart
+// (1.5 bead diameters) so every form reads as a string of separate beads, never a solid tube.
+const RB = .012, BS = .036
+// Each place's form is drawn from one family of words, so the image you see is the thing you remember
+// (the method of loci works by vivid images). Index = place = makeForm case.
+const FORM_WORDS = [
+  ['rope','scarf','ribbon'],            // 0 knot that pours through itself
+  ['compass','wheel','coin'],           // 1 nested gyroscope rings
+  ['shell','pearl','balloon','nest'],   // 2 breathing bead shell
+  ['brick','envelope','stamp'],         // 3 square frames lifting in turn: reads as a stack, so only things that stack
+  ['clock','bell'],                     // 4 pendulum
+  ['honey','ink'],                      // 5 fountain
+  ['ladder','chain'],                   // 6 double helix
+  ['acorn','button'],                   // 7 spinning top
+  ['dice','crown','lantern'],           // 8 icosahedron
+  ['harp','drum','trumpet','violin'],   // 9 equaliser columns
+]
+function makeForm(i) {
+  const g = new THREE.Group(); let anim
+  // Bead family: a form drawn by a few hundred small beads, so its outline and its motion are the same thing.
+  const B = (n, r, m = formMat, parent = g) => { const o = new THREE.InstancedMesh(beadGeo, m, n); o.frustumCulled = false; o.userData.r = r; parent.add(o); return o }
+  const put = (o, j, x, y, z, k = 1) => { _bead.position.set(x, y, z); _bead.scale.setScalar(o.userData.r*k); _bead.updateMatrix(); o.setMatrixAt(j, _bead.matrix) }
+  const sync = o => { o.instanceMatrix.needsUpdate = true; o.boundingBox = o.boundingSphere = null }
+  switch (i) {
+    case 0: { // a (2,3) knot strung with 300 beads that slide along it, so the knot seems to pour through itself
+      const n = 64, o = B(n, RB), kn = new THREE.Group(); g.add(kn); kn.add(o)
+      anim = t => { for (let j = 0; j < n; j++) { const u = (j/n)*Math.PI*2 + t*.25, r = .17 + .07*Math.cos(3*u)
+          put(o, j, r*Math.cos(2*u), r*Math.sin(2*u), .07*Math.sin(3*u), j % 8 ? 1 : 2) }
+        sync(o); kn.rotation.set(t*.35, t*.55, 0) } } break
+    case 1: { // three bead rings nested like a gyroscope, each turning on its own axis; the inner two are dimmer
+      const rings = [[.3, 52, formMat], [.23, 40, dimMat], [.16, 28, dimMat]].map(([R, n, m]) => { const h = new THREE.Group(); g.add(h); const o = B(n, RB, m, h)
+        for (let j = 0; j < n; j++) { const a = j/n*Math.PI*2; put(o, j, Math.cos(a)*R, Math.sin(a)*R, 0, j ? 1 : 2) } sync(o); return h })
+      anim = t => rings.forEach((h, j) => { h.rotation.set(t*(.9 + j*.5), t*(.6 - j*.4), j) }) } break
+    case 2: { // a shell of 420 beads that breathes, with a slow ripple running from pole to pole
+      const n = 360, o = B(n, RB), d = Array.from({length:n}, (_, j) => { const y = 1 - 2*(j + .5)/n, r = Math.sqrt(1 - y*y), a = j*2.39996; return [Math.cos(a)*r, y, Math.sin(a)*r] })
+      anim = t => { const b = Math.sin(t*2.2)**3
+        d.forEach(([x, y, z], j) => { const R = .2*(1 + .24*b + .07*Math.sin(t*3 - y*7)); put(o, j, x*R, y*R, z*R, 1 + .35*b) }); sync(o) } } break
+    case 3: { // four square frames of beads that lift one after another, each turning a little further
+      const per = 9, o = B(4*per*4, RB), edge = (k, u) => [[u, -1], [1, u], [-u, 1], [-1, -u]][k]
+      anim = t => { let j = 0
+        for (let L = 0; L < 4; L++) { const y = -.3 + L*.13 + .08*Math.max(0, Math.sin(t*2 - L*.7)), a = t*.4 + L*.35, c = Math.cos(a), sn = Math.sin(a)
+          for (let k = 0; k < 4; k++) for (let q = 0; q < per; q++) { const [x, z] = edge(k, -1 + 2*q/per); put(o, j++, .16*(x*c - z*sn), y, .16*(x*sn + z*c)) } }
+        sync(o) } } break
+    case 4: { // a pendulum: a string of beads and a bob that is itself a small bead shell
+      const arm = new THREE.Group(); arm.position.y = .4; g.add(arm)
+      const str = B(12, RB, dimMat, arm), bob = B(150, RB, formMat, arm)
+      for (let j = 0; j < 12; j++) put(str, j, 0, -(j + .5)*BS, 0)
+      for (let j = 0; j < 150; j++) { const y = 1 - 2*(j + .5)/150, r = Math.sqrt(1 - y*y), a = j*2.39996; put(bob, j, Math.cos(a)*r*.13, -.58 + y*.13, Math.sin(a)*r*.13) }
+      sync(str); sync(bob)
+      anim = t => { arm.rotation.z = .7*Math.sin(t*2.4) } } break
+    case 5: { // a fountain of beads: each rises, arcs, and shrinks to nothing as it falls
+      const n = 110, o = B(n, RB), seed = Array.from({length:n}, () => [Math.random(), Math.random()*Math.PI*2, .5 + Math.random()*.5])
+      anim = t => { for (let j = 0; j < n; j++) { const [ph, a, v] = seed[j], u = (t*.5*v + ph) % 1, r = .25*u
+          put(o, j, Math.cos(a)*r, -.35 + 1.4*u - 1.2*u*u, Math.sin(a)*r, 1 - u) }
+        sync(o) } } break
+    case 6: { // a double helix of beads with dim rungs, turning slowly
+      const h = new THREE.Group(); g.add(h); const T = 44, R = 9, strand = B(2*T, RB, formMat, h), rung = B(R*5, RB, dimMat, h)
+      const at = (s, k) => { const a = k*.26 + s*Math.PI; return [Math.cos(a)*.2, -.35 + k*.016, Math.sin(a)*.2] }
+      for (let s = 0; s < 2; s++) for (let k = 0; k < T; k++) put(strand, s*T + k, ...at(s, k))
+      for (let r = 0; r < R; r++) { const k = 2 + r*5, [x0, y0, z0] = at(0, k), [x1, , z1] = at(1, k)
+        for (let q = 0; q < 5; q++) { const f = (q + 1)/6; put(rung, r*5 + q, x0 + (x1 - x0)*f, y0, z0 + (z1 - z0)*f) } }
+      sync(strand); sync(rung)
+      anim = t => { h.rotation.y = t*1.3 } } break
+    case 7: { // a spinning top drawn by six spiral lines of beads on a cone, so the spin is visible, wobbling as it turns
+      const top = new THREE.Group(); g.add(top); const L = 6, per = 13, o = B(L*per + 1, RB, formMat, top)
+      for (let l = 0; l < L; l++) for (let q = 0; q < per; q++) { const f = (q + 1)/per, a = l/L*Math.PI*2 + f*2.2, r = .18*f
+        put(o, l*per + q, Math.cos(a)*r, -.2 + .4*f, Math.sin(a)*r) }
+      put(o, L*per, 0, -.2, 0, 2); sync(o)
+      anim = t => { top.rotation.set(.25*Math.sin(t*1.7), t*6, .25*Math.cos(t*1.7)) } } break
+    case 8: { // an icosahedron drawn only by its edges: 12 bright corner beads, 30 strings of small ones; it tumbles a quarter turn and lands
+      const ico = new THREE.Group(); g.add(ico); const P = new THREE.IcosahedronGeometry(.24, 0).attributes.position, V = [], E = new Set(), id = j => {
+        const v = new THREE.Vector3().fromBufferAttribute(P, j), f = V.findIndex(w => w.distanceTo(v) < 1e-4); return f < 0 ? V.push(v) - 1 : f }
+      for (let j = 0; j < P.count; j += 3) { const a = id(j), b = id(j + 1), c = id(j + 2); [[a, b], [b, c], [c, a]].forEach(([p, q]) => E.add(Math.min(p, q) + ',' + Math.max(p, q))) }
+      const per = 6, corners = B(V.length, 2*RB, formMat, ico), strings = B(E.size*per, RB, formMat, ico); V.forEach((v, j) => put(corners, j, v.x, v.y, v.z))
+      let j = 0; E.forEach(e => { const [a, b] = e.split(',').map(Number); for (let q = 1; q <= per; q++) { const v = V[a].clone().lerp(V[b], q/(per + 1)); put(strings, j++, v.x, v.y, v.z) } })
+      sync(corners); sync(strings)
+      anim = t => { const f = t % 2.4, k = Math.min(1, f/.6); ico.rotation.x = (Math.floor(t/2.4) + k*k*(3 - 2*k))*Math.PI/2; ico.position.y = .12*Math.sin(Math.PI*k) } } break
+    case 9: { // nine columns of stacked beads rising and falling in a wave, like a slow equaliser
+      const C = 9, H = 14, o = B(C*H, RB)
+      anim = t => { for (let c = 0; c < C; c++) { const s = .35 + .65*(.5 + .5*Math.sin(t*3 - c*.6)), top = s*H
+          for (let k = 0; k < H; k++) put(o, c*H + k, (c - 4)*.07, -.33 + k*BS, 0, Math.max(0, Math.min(1, top - k))) }
+        sync(o) } } break
+  }
+  // Beads cast no shadow: their dots spilled past the plinth and read as dirt on the floor; the plinth alone grounds the form.
+  g.userData.anim = anim; return g
+}
+
+const shaftGeo = new THREE.CylinderGeometry(.06, .85, 3.9, 48, 1, true)
+const shaftTex = (() => { const c = document.createElement('canvas'); c.width = 4; c.height = 256; const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 256)
+  gr.addColorStop(0, '#000'); gr.addColorStop(.35, '#000'); gr.addColorStop(.62, '#fff'); gr.addColorStop(.8, '#888'); gr.addColorStop(1, '#000'); g.fillStyle = gr; g.fillRect(0, 0, 4, 256); return new THREE.CanvasTexture(c) })()
+// The cone's silhouette is a hard line; fade the surface as it turns edge-on to the eye so the beam reads as air.
+const softEdge = m => { m.onBeforeCompile = sh => {
+  sh.vertexShader = 'varying float vFace;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vFace = abs(dot(normalize(normalMatrix*normal), normalize(-mvPosition.xyz)));')
+  sh.fragmentShader = 'varying float vFace;\n' + sh.fragmentShader.replace('#include <alphamap_fragment>', '#include <alphamap_fragment>\n  diffuseColor.a *= vFace*vFace;') }
+  m.customProgramCacheKey = () => 'softEdge'; return m }
+// A soft oval pool on the floor under each lamp, and dust drifting slowly in its beam.
+const radial = (inner, outer) => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64)
+  gr.addColorStop(0, inner); gr.addColorStop(.45, outer); gr.addColorStop(1, '#000'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c) }
+const poolTex = radial('#fff', '#3a3a3a'), moteTex = radial('#fff', '#222')
+const poolGeo = new THREE.PlaneGeometry(2.1, 1.5)
+const MOTES = 70
+// Two nearest lamps cast real shadows; the count stays at two so shaders never recompile.
+const SHADOWS = 2
+const occGeo = new THREE.PlaneGeometry(1.1, 3 - PT).translate(0, (3 - PT)/2 - .4, 0), occMat = new THREE.MeshBasicMaterial({colorWrite:false, transparent:true})
+// Ten places: a plinth alternating left and right, a word label above it.
+const places = []
+for (let i = 0; i < N; i++) {
+  const side = i % 2 ? 1 : -1, z = -i*GAP
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(.6, PT, .6), new THREE.MeshStandardMaterial({color:0x0d0d0d, roughness:.7, transparent:true}))
+  plinth.position.set(side*1.7, PT/2, z); plinth.castShadow = true; scene.add(plinth)
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({map:tex, transparent:true, opacity:0, fog:false, depthWrite:false})); label.renderOrder = 2
+  label.scale.set(1.8, .45, 1); label.position.set(side*1.7, 2.1, z); scene.add(label)
+  // Size from one pose; the floor (fb.min.y) from a whole cycle of motion, so a form that sinks never dips into its plinth.
+  const form = makeForm(i), fb = new THREE.Box3(); for (let t = 0; t < 12; t += .2) { form.userData.anim(t); fb.union(new THREE.Box3().setFromObject(form)) }
+  form.userData.anim(1); const fs = new THREE.Box3().setFromObject(form).getSize(new THREE.Vector3())
+  const ws = WALK/Math.max(fs.x, fs.y, fs.z); form.scale.setScalar(ws); form.position.set(side*1.7, PT - fb.min.y*ws, z); scene.add(form)
+  const spot = new THREE.SpotLight(0xffffff, 0, 7, .42, 1, 2); spot.position.set(side*1.7, 3.95, z + .15)
+  spot.target = plinth; spot.shadow.mapSize.set(1024, 1024); spot.shadow.bias = -.0004; spot.shadow.normalBias = .05; spot.shadow.radius = 8
+  spot.shadow.camera.near = .5; spot.shadow.camera.far = 7; scene.add(spot)
+  { const a = .302, h = PT/2 + .002, pts = []; const c = [[-a,-a],[a,-a],[a,a],[-a,a]]
+    c.forEach(([x, z], k) => { const [x2, z2] = c[(k + 1) % 4]; pts.push(x, h, z, x2, h, z2) })
+    var rim = hair(pts, .3); plinth.add(rim); hairLines.push(rim) }  // top edge only, quieter than the form it holds
+  const pool = new THREE.Mesh(poolGeo, new THREE.MeshBasicMaterial({color:0xffffff, map:poolTex, transparent:true, opacity:0, blending:THREE.AdditiveBlending, depthWrite:false}))
+  pool.rotation.x = -Math.PI/2; pool.position.set(side*1.7, .003, z + .1); scene.add(pool)
+  const mp = new Float32Array(MOTES*3), seed = Array.from({length:MOTES}, () => [Math.random(), Math.random()*Math.PI*2, Math.sqrt(Math.random()), .6 + Math.random()*.8])
+  const mg = new THREE.BufferGeometry(); mg.setAttribute('position', new THREE.BufferAttribute(mp, 3))
+  const motes = new THREE.Points(mg, new THREE.PointsMaterial({color:0xffffff, map:moteTex, size:.022, transparent:true, opacity:0, blending:THREE.AdditiveBlending, depthWrite:false, fog:false}))
+  motes.position.set(side*1.7, 0, z + .1); motes.userData.seed = seed; scene.add(motes)
+  // A faint shaft of light under each lamp: additive cone, brightest at the lamp, gone by the floor.
+  const shaft = new THREE.Mesh(shaftGeo, softEdge(new THREE.MeshBasicMaterial({color:0xffffff, alphaMap:shaftTex, transparent:true, opacity:0, blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide, fog:false})))
+  shaft.position.set(side*1.7, 3.95 - 1.95, z + .1); scene.add(shaft)
+    // Deco only: an invisible, depth-only card just behind the form and its word, turned to the camera every frame,
+  // so the far wall's hairlines break around the place instead of running through the beads or the label.
+  // It draws after the shaft, motes and pool (renderOrder 3) so it hides only the hairlines (renderOrder 4), never the light.
+  const occ = new THREE.Mesh(occGeo, occMat); occ.visible = false; occ.renderOrder = 3; scene.add(occ)
+  places.push({z, side, cv, tex, label, form, plinth, rim, occ, spot, shaft, pool, motes, word:'', ws, fbot:fb.min.y, fs:fs.clone(), fsize:Math.max(fs.x, fs.y, fs.z)})
+}
+// A label is the word; at the end, a missed place also says, smaller, what you chose there.
+function paint(p, text, color = '#EDEDED', align = 'center', chose = '') {
+  const g = p.cv.getContext('2d'), x = align === 'left' ? 8 : align === 'right' ? 504 : 256; g.clearRect(0,0,512,128)
+  g.fillStyle = color; g.textAlign = align; g.textBaseline = 'middle'
+  g.font = `500 ${chose ? 54 : 64}px Inter, system-ui, sans-serif`; g.fillText(text, x, chose ? 38 : 64)
+  if (chose) { g.fillStyle = '#9A9A9A'; g.font = '400 52px Inter, system-ui, sans-serif'; g.fillText(`you chose ${chose}`, x, 98) }
+  p.tex.needsUpdate = true
+}
+
+mat.color.set(0x000000); floorMat.color.set(0x060606)  // the floor keeps just enough albedo for each lamp to pool on it
+places.forEach(p => p.plinth.material.color.set(0x000000))
+scene.environmentIntensity = 0
+// State
+const S = {phase:'intro', z:START, holding:false, next:0, pauseUntil:0, words:[], picks:[], score:0}
+window.__mp = S
+const $ = id => document.getElementById(id)
+const show = (id, on) => { $(id).hidden = !on }
+const hint = t => { $('hint').textContent = t }
+const shuffle = a => { for (let i = a.length-1; i > 0; i--) { const j = Math.random()*(i+1)|0; [a[i],a[j]] = [a[j],a[i]] } return a }
+
+function newPalace() {
+  S.words = FORM_WORDS.map(l => l[Math.random()*l.length|0]); S.picks = []; S.score = 0
+  places.forEach((p, i) => { p.word = S.words[i]; paint(p, p.word); p.label.material.opacity = 0 })
+}
+// Undo the overview camera of the ending so a new palace starts at eye level.
+function resetView() {
+  places.forEach(p => { p.plinth.material.opacity = 1; p.plinth.visible = true; p.missed = false; missForm(p, false) });   ceil.visible = true; endWall.visible = true; nearWall.forEach(o => o.visible = true); ceilHair.forEach(l => l.visible = true); places.forEach(p => p.occ.visible = true); hairMats.forEach(m => m.opacity = m.userData.base); scene.fog.density = .07; floorMat.roughness = .28; hemi.intensity = .08; camera.far = 80; camera.up.set(0, 1, 0); camera.clearViewOffset(); fit()
+  look.set(0, 1.2, START - 4); show('end', false); $('end').classList.remove('over')
+  places.forEach(p => { p.form.scale.setScalar(p.ws); p.form.position.y = PT - p.fbot*p.ws; p.label.position.set(p.side*1.7, 2.1, p.z); p.label.scale.set(1.8, .45, 1); p.label.material.depthTest = true; p.label.material.opacity = 0 })
+}
+function startWalk(phase) {
+  if (phase === 'walk') resetView()
+  S.phase = phase; S.z = START; S.next = 0; S.pauseUntil = 0
+  show('intro', false); show('turn', false); show('end', false)
+  hint(matchMedia('(pointer:coarse)').matches ? 'Hold anywhere to walk' : 'Hold the mouse, space or ↑ to walk')
+  $('count').textContent = ''
+}
+// Step 1: the ten words flash by, 0.8 s each, too fast to learn on purpose.
+function flash() {
+  S.phase = 'flash'; show('intro', false); show('end', false); show('flash', true)
+  let i = 0; const w = $('flashword')
+  const next = () => {
+    if (i >= N) { show('flash', false); startWalk('walk'); return }
+    w.textContent = S.words[i++]; setTimeout(next, 800)
+  }
+  next()
+}
+$('go').onclick = () => { newPalace(); flash() }
+$('back').onclick = () => startWalk('recall')
+$('again').onclick = () => { newPalace(); flash() }
+
+// Input: hold to walk (pointer, space, arrow up); wheel nudges forward.
+const canWalk = () => (S.phase === 'walk' || S.phase === 'recall') && $('choices').hidden
+addEventListener('pointerdown', e => { if (e.target === renderer.domElement && canWalk()) S.holding = true })
+addEventListener('pointerup', () => { S.holding = false })
+addEventListener('pointercancel', () => { S.holding = false })
+addEventListener('keydown', e => { if ((e.code === 'Space' || e.code === 'ArrowUp') && canWalk()) { S.holding = true; e.preventDefault() } })
+addEventListener('keyup', e => { if (e.code === 'Space' || e.code === 'ArrowUp') S.holding = false })
+let nudge = 0
+addEventListener('wheel', e => { if (canWalk() && e.deltaY > 0) nudge = Math.min(nudge + e.deltaY*.004, 1.5) }, {passive:true})
+
+function ask(i) {
+  const right = S.words[i]
+  const others = S.words.filter(w => w !== right)
+  const outside = POOL.filter(w => !S.words.includes(w) && !FORM_WORDS[i].includes(w)) // never a sibling that also fits this form
+  const opts = shuffle([right, ...shuffle(others).slice(0,2), shuffle(outside)[0]])
+  const box = $('choices'); box.innerHTML = '<div class="q">What was here?</div>'; $('count').textContent = `${i + 1} of ${N}`
+  for (const w of opts) {
+    const b = document.createElement('button'); b.textContent = w
+    b.onclick = () => {
+      S.picks.push(w); if (w === right) S.score++
+      const p = places[i]; paint(p, right); p.label.material.opacity = .9
+      box.hidden = true; S.holding = false; S.next = i + 1
+      hint('Hold to keep walking')
+    }
+    box.appendChild(b)
+  }
+  box.hidden = false; S.holding = false; hint(''); box.querySelector('button').focus({preventScroll:true})
+}
+
+function finish() {
+  if (S.phase === 'walk') { S.phase = 'turned'; hint(''); show('turn', true); places.forEach(p => p.label.material.opacity = 0) }
+  else {
+    // Ending: rise above the corridor and light the ten places again in the order you walked them.
+    // Places you got right come back to full light with their word; the ones you missed stay dark,
+    // their word in grey, so "in order" is something you see, not a sentence you read.
+    S.phase = 'outro'; S.t0 = performance.now(); S.shown = false; S.portrait = null; hint(''); $('count').textContent = ''
+    S.right = S.words.map((w, i) => S.picks[i] === w)
+    outro.pos.copy(camera.position); outro.q.copy(camera.quaternion); outro.fov = camera.fov
+    ceil.visible = false; endWall.visible = false; nearWall.forEach(o => o.visible = false); ceilHair.forEach(l => l.visible = false); places.forEach(p => p.occ.visible = false); camera.far = 2000; S.pose = null
+    places.forEach(p => { p.label.material.opacity = 0; p.label.material.depthTest = false })
+  }
+}
+
+const textCtx = document.createElement('canvas').getContext('2d')
+const outro = {pos:new THREE.Vector3(), q:new THREE.Quaternion(), fov:62}, rig = new THREE.PerspectiveCamera()
+const OUT_FOV = 40, TILT = 55*Math.PI/180, YAW = 30*Math.PI/180, TILT_P = 72*Math.PI/180, FOV_P = 24, ease = x => x < .5 ? 4*x*x*x : 1 - (-2*x + 2)**3/2
+// Room kept clear under the corridor for the score block, measured from its real layout, plus a 48 px gap.
+function scoreRoom() {
+  const e = $('end'), was = e.hidden; $('score').textContent = `You remembered ${S.score} of 10, in order.`
+  e.style.visibility = 'hidden'; e.classList.add('over'); e.hidden = false
+  const top = $('score').getBoundingClientRect().top
+  e.hidden = was; e.style.visibility = ''; if (S.phase !== 'done') e.classList.remove('over')
+  return innerHeight - top + 48
+}
+// Ending pose: look down at about 55 degrees so the forms read as the things you walked past, not dots.
+// Landscape looks across the corridor from the +x side (place 1 on the left); portrait looks along it
+// from behind the start (place 1 nearest, at the bottom). The camera distance is searched so every place,
+// its enlarged form and its label fit above the score, then a view offset centres the group in that space.
+function outroPose() {
+  const w = innerWidth, h = innerHeight
+  if (S.pose && S.pose.w === w && S.pose.h === h) return S.pose
+  const portrait = h > w, mid = -(N-1)*GAP/2
+  const dir = portrait ? new THREE.Vector3(0, Math.sin(TILT_P), Math.cos(TILT_P)) : new THREE.Vector3(Math.cos(TILT)*Math.cos(YAW), Math.sin(TILT), Math.cos(TILT)*Math.sin(YAW))
+  const look = new THREE.Vector3(0, 1, mid), fov = portrait ? FOV_P : OUT_FOV
+  rig.fov = fov; rig.aspect = w/h; rig.up.set(0, 1, 0); rig.updateProjectionMatrix()
+  const px = d => h/(2*d*Math.tan(fov*Math.PI/360)), v = new THREE.Vector3()
+  // Every form ends at least this many pixels across; 2.2x is the floor.
+  const minPx = w < 600 ? 56 : 64, LABEL_PX = w < 600 ? 32 : 36
+  // Share of the 512 px label canvas each label's text actually covers (word, or word plus 'you chose ...').
+  const g = textCtx, fr = places.map((p, i) => { const chose = S.right && !S.right[i] ? S.picks[i] : ''
+    g.font = `500 ${chose ? 54 : 64}px Inter, system-ui, sans-serif`; let m = g.measureText(S.words[i] || '').width
+    if (chose) { g.font = '400 52px Inter, system-ui, sans-serif'; m = Math.max(m, g.measureText(`you chose ${chose}`).width) }
+    return Math.min(1, (m + 16)/512) })
+  const layout = () => places.map((p, i) => {
+    const base = new THREE.Vector3(p.side*1.7, PT, p.z), d = rig.position.distanceTo(base)
+    // Grow to 1.6x the floor, but never past a share of the on-screen gap to the next place, so neighbours stay apart
+    // (portrait places zigzag left and right, so a neighbour is offset sideways and the share can be larger).
+    const sp = v.copy(base).project(rig), pitch = Math.min(...[i - 1, i + 1].filter(j => j >= 0 && j < N).map(j => {
+      const q = new THREE.Vector3(places[j].side*1.7, PT, places[j].z).project(rig); return Math.hypot((q.x - sp.x)*w/2, (q.y - sp.y)*h/2) }))
+    // The floor uses the size the form shows from this tilt: looked at from above, a tall narrow form (the fountain)
+    // is mostly its footprint, so sizing it by its height left it under the floor on phones.
+    const t = portrait ? TILT_P : TILT, app = Math.max(p.fs.x, p.fs.y*Math.cos(t) + p.fs.z*Math.sin(t))
+    const s = Math.min(12, Math.max(p.ws, minPx/(app*px(d)), Math.min(1.6*minPx, (portrait ? 1.05 : .7)*pitch)/(p.fsize*px(d))))
+    const lh = LABEL_PX/px(d)
+    // Landscape looks at the corridor obliquely (YAW), so the two sides no longer stagger vertically on their own:
+    // a near-side (+x) label lies on the floor in front of its plinth, a far-side label floats above its form.
+    const front = !portrait && p.side > 0
+    const lx = portrait ? p.side*(1.7 + s*p.fsize/2 + .25 + 2*lh) : front ? 1.7 + s*p.fsize/2 + lh*.5 : p.side*1.7
+    const ly = portrait ? PT + s*p.fsize/2 : front ? lh*.6 : PT + s*p.fsize + lh*1.7
+    // Portrait labels are aligned toward their form, so only the painted text (not the whole 4-height sprite) needs room.
+    const inner = 1.7 + s*p.fsize/2 + .25, ink = portrait ? new THREE.Vector3(p.side*(inner + 4*lh*fr[i]), ly, p.z) : null
+    return {s, lh, fsize:p.fsize, lpos:new THREE.Vector3(lx, ly, p.z), lin:portrait ? new THREE.Vector3(p.side*inner, ly, p.z) : null, ink, base, top:new THREE.Vector3(p.side*1.7, PT + s*p.fsize, p.z)} })
+  const box = L => { let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9
+    const add = (P, mx, my) => { v.copy(P).project(rig); x0 = Math.min(x0, v.x - mx); x1 = Math.max(x1, v.x + mx); y0 = Math.min(y0, v.y - my); y1 = Math.max(y1, v.y + my) }
+    L.forEach(l => { const r = l.s*l.fsize/2
+      for (const dx of [-r, r]) for (const dz of [-r, r]) { add(new THREE.Vector3(l.base.x + dx, 0, l.base.z + dz), 0, 0); add(new THREE.Vector3(l.top.x + dx, l.top.y, l.top.z + dz), 0, 0) }
+      const lpx = l.lh*px(rig.position.distanceTo(l.lpos)), half = 2*lpx/w*2.2 // label is about 4.4 heights wide
+      if (l.ink) { add(l.lin, 0, lpx/h); add(l.ink, 0, lpx/h) } else add(l.lpos, half, lpx/h) })
+    return {x0, x1, y0, y1} }
+  // Usable NDC window: 24 px side margins, 28 px top, the measured score block plus 48 px at the bottom.
+  const X0 = -1 + 48/w, X1 = 1 - 48/w, Y1 = 1 - 80/h, Y0 = -1 + 2*scoreRoom()/h
+  let lo = 8, hi = 400, L, B
+  for (let k = 0; k < 30; k++) { const D = (lo + hi)/2
+    rig.position.copy(look).addScaledVector(dir, D); rig.lookAt(look); rig.updateMatrixWorld()
+    L = layout(); B = box(L)
+    if (B.x1 - B.x0 <= X1 - X0 && B.y1 - B.y0 <= Y1 - Y0) hi = D; else lo = D }
+  rig.position.copy(look).addScaledVector(dir, hi); rig.lookAt(look); rig.updateMatrixWorld(); L = layout(); B = box(L)
+  const dx = (X0 + X1)/2 - (B.x0 + B.x1)/2, dy = (Y0 + Y1)/2 - (B.y0 + B.y1)/2
+  return S.pose = {w, h, portrait, L, offX: -dx*w/2, offY: dy*h/2}
+}
+function tickOutro(now, dt) {
+  const t = (now - S.t0)/1000, T = reduce ? 0 : 2.8, e = T ? ease(Math.min(1, t/T)) : 1, P = outroPose()
+  camera.position.lerpVectors(outro.pos, rig.position, e); camera.quaternion.slerpQuaternions(outro.q, rig.quaternion, e)
+  camera.fov = outro.fov + (rig.fov - outro.fov)*e
+  camera.setViewOffset(innerWidth, innerHeight, P.offX*e, P.offY*e, innerWidth, innerHeight); camera.updateProjectionMatrix()
+  scene.fog.density = .07 + (.003 - .07)*e
+  // Only the lamps light the floor from above, so a missed place sits in true black, not in a specular hotspot.
+  floorMat.roughness = .28 + (.95 - .28)*e; hemi.intensity = .08*(1 - e)
+  hairLines.forEach(l => { if (!l.parent.isMesh) l.material.opacity = l.material.userData.base*(l.userData.floor ? 1 - .45*e : 1 - e) })
+  if (S.portrait !== P.portrait) { S.portrait = P.portrait
+    places.forEach((p, i) => paint(p, S.words[i], '#EDEDED', P.portrait ? (p.side > 0 ? 'left' : 'right') : 'center', S.right[i] ? '' : S.picks[i])) }
+  const start = T + .4, step = reduce ? .12 : .42, k = reduce ? 1 : Math.min(1, dt*5)
+  places.forEach((p, i) => {
+    const lit = t > start + i*step, l = P.L[i]
+    // As each place lights, its form grows so you can recognise it from up here; it stays on its plinth.
+    const s = p.form.scale.x + ((lit ? l.s : p.ws) - p.form.scale.x)*k
+    p.form.scale.setScalar(s); p.form.position.y = PT - p.fbot*s
+    p.label.scale.set(4*l.lh, l.lh, 1); p.label.position.copy(l.lpos)
+    const o = lit ? (S.right[i] ? .95 : .85) : 0
+    p.label.material.opacity += (o - p.label.material.opacity)*k
+    const want = lit && S.right[i] ? 60 : lit ? 0 : 3
+    if (lit && !S.right[i] && !p.missed) { p.missed = true; missForm(p, true) }
+    p.spot.intensity += (want - p.spot.intensity)*(reduce ? 1 : Math.min(1, dt*4))
+    glow(p, false)
+    // Once a form is lit and grown, its plinth and floor pool fade: a 12x form on a 0.6 plinth read as a balloon on a die,
+    // and the pools as white blobs. The frieze is the forms and their words alone.
+    const f = lit ? Math.max(0, 1 - (p.form.scale.x - p.ws)/(l.s - p.ws + 1e-6)) : 1
+    p.plinth.material.opacity = f; p.plinth.visible = f > .02; p.rim.material.opacity = p.rim.material.userData.base*f; p.pool.material.opacity *= f
+  })
+  if (!S.shown && t > start + N*step + .9) {
+    S.shown = true; S.phase = 'done'
+    $('score').textContent = `You remembered ${S.score} of 10, in order.`; $('sr').textContent = $('score').textContent
+    $('end').classList.add('over'); show('end', true); $('again').focus({preventScroll:true})
+  }
+}
+
+const aim = new THREE.Vector3(), look = new THREE.Vector3(0, 1.2, START - 4)
+const SPEED = reduce ? 2.2 : 3.2, clock = new THREE.Clock()
+// Dust rises and turns very slowly inside the beam; the beam widens towards the floor.
+function drift(p, t) {
+  const a = p.motes.geometry.attributes.position.array
+  p.motes.userData.seed.forEach(([ph, ang, r, v], j) => { const u = (ph + t*.018*v) % 1, y = .4 + 2.5*u, w = .08 + .2*(3.95 - y), q = ang + t*.05*v
+    a[j*3] = Math.cos(q)*r*w + .015*Math.sin(t*.7 + j); a[j*3+1] = y; a[j*3+2] = Math.sin(q)*r*w })
+  p.motes.geometry.attributes.position.needsUpdate = true
+}
+// Light that follows each lamp: shaft, floor pool, dust. Then hand the shadows to the nearest lamps.
+function glow(p, shaftOn) {
+  const k = p.spot.intensity/60
+  p.shaft.material.opacity = shaftOn ? .085*k : 0
+  p.pool.material.opacity = .07*k
+  p.motes.material.opacity = shaftOn ? .4*k : 0
+}
+function castShadows(z) {
+  const near = [...places].sort((a, b) => Math.abs(a.z + STOP*.3 - z) - Math.abs(b.z + STOP*.3 - z)).slice(0, SHADOWS)
+  places.forEach(p => { p.spot.castShadow = near.includes(p) })
+}
+function tick() {
+  const dt = Math.min(clock.getDelta(), .05), now = performance.now()
+  if (S.phase === 'walk' || S.phase === 'recall') {
+    const target = S.next < N ? places[S.next].z + STOP : -(N-1)*GAP - 4
+    const moving = (S.holding || nudge > 0) && now > S.pauseUntil && $('choices').hidden
+    if (moving) {
+      const step = S.holding ? SPEED*dt : Math.min(nudge, SPEED*dt); nudge = Math.max(0, nudge - step)
+      S.z = Math.max(target, S.z - step)
+    }
+    if (S.z <= target + 1e-4) {
+      if (S.next >= N) finish()
+      else if (S.phase === 'walk' && S.pauseUntil === 0) { S.pauseUntil = now + 1000; $('sr').textContent = places[S.next].word }
+      else if (S.phase === 'walk' && now > S.pauseUntil) { S.next++; S.pauseUntil = 0 }
+      else if (S.phase === 'recall' && $('choices').hidden && S.picks.length === S.next) ask(S.next)
+    }
+    // Fade labels in only near their place during the first walk.
+    if (S.phase === 'walk') places.forEach(p => {
+      const d = Math.abs(S.z - (p.z + STOP)); const o = THREE.MathUtils.clamp(1 - (d - .5)/2.5, 0, 1)
+      p.label.material.opacity += (o - p.label.material.opacity) * Math.min(1, dt*6)
+    })
+  }
+  if (S.phase === 'outro' || S.phase === 'done') {
+    tickOutro(now, dt)
+    const ft = clock.elapsedTime*(reduce ? .25 : 1); places.forEach(q => q.form.userData.anim(ft))
+    renderer.render(scene, camera); requestAnimationFrame(tick); return
+  }
+  // Turn to face the place you are standing at, so the plinth is centred even in portrait.
+  const p = places[Math.min(S.next, N-1)], near = THREE.MathUtils.clamp(1 - (S.z - p.z - STOP)/4, 0, 1)
+  const k = (S.phase === 'walk' || S.phase === 'recall') && S.next < N ? near*near*(3 - 2*near) : 0
+  camera.position.set(0, EYE, S.z)
+  aim.set(p.side*1.7*k, 1.2 + .25*k, (S.z - 4)*(1 - k) + p.z*k)
+  look.lerp(aim, reduce ? 1 : Math.min(1, dt*5)); camera.lookAt(look)
+  const ft = clock.elapsedTime*(reduce ? .25 : 1)
+  for (const q of places) {
+    if (Math.abs(q.z - S.z) < 20) q.form.userData.anim(ft)
+    // Far places glimmer ahead; the one you are reaching comes up to full light.
+    const d = S.z - q.z, want = d < -1 ? 6 : 9 + 51*THREE.MathUtils.clamp(1 - (d - STOP)/9, 0, 1)
+    q.spot.intensity += (want - q.spot.intensity)*(reduce ? 1 : Math.min(1, dt*3))
+    glow(q, true)
+    if (Math.abs(q.z - S.z) < 14) drift(q, ft)
+  }
+  for (const p of places) if (p.occ.visible) {
+    const dx = p.form.position.x - camera.position.x, dz = p.z - camera.position.z, d = Math.hypot(dx, dz) || 1
+    p.occ.position.set(p.form.position.x + dx/d*.55, PT, p.z + dz/d*.55); p.occ.rotation.y = Math.atan2(-dx, -dz)
+  }
+  castShadows(S.z)
+  renderer.render(scene, camera)
+  requestAnimationFrame(tick)
+}
+addEventListener('resize', () => { fit(); renderer.setSize(innerWidth, innerHeight); hairMats.forEach(m => m.resolution.set(innerWidth, innerHeight)) })
+window.__mp3 = {camera, places, Box3:THREE.Box3}
+newPalace(); tick()
+</script>
+</body>
+</html>
